@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trace-fnd"
+version = "0.1.0"
+description = "TRACE-FND: Temporal-Rhetorical Abductive Contrastive Evidence Graphs for Multimodal Fake News Detection"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{name = "TRACE-FND Authors"}]
+dependencies = [
+    "torch>=2.0",
+    "numpy>=1.23",
+    "pandas>=1.5",
+    "Pillow>=9.5",
+    "PyYAML>=6.0",
+    "scikit-learn>=1.2",
+    "tqdm>=4.65",
+    "requests>=2.31",
+    "transformers>=4.40",
+    "sentencepiece>=0.1.99"
+]
+
+[project.optional-dependencies]
+tavily = ["tavily-python>=0.3.0"]
+dev = ["pytest>=7.0", "ruff>=0.4"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[project.scripts]
+trace-fnd-train = "trace_fnd.cli.train:main"
+trace-fnd-eval = "trace_fnd.cli.evaluate:main"
+trace-fnd-infer = "trace_fnd.cli.infer:main"
+trace-fnd-precompute = "trace_fnd.cli.precompute:main"

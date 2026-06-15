@@ -1,0 +1,59 @@
+seed: 42
+run_name: trace_fnd_default
+output_dir: outputs
+
+data:
+  train_path: data/train.jsonl
+  val_path: data/val.jsonl
+  test_path: data/test.jsonl
+  image_root: data/images
+  label_key: label
+  id_key: id
+  text_key: text
+  image_key: image
+  metadata_key: metadata
+  max_train_samples: null
+
+encoders:
+  backend: hf
+  text_model_name: roberta-base
+  image_backend: clip
+  image_model_name: openai/clip-vit-base-patch32
+  embedding_dim: 256
+  freeze_hf: true
+
+retrieval:
+  max_rounds: 2
+  top_k: 6
+  evidence_store_path: data/evidence_store.jsonl
+  kg_path: data/kg_triples.tsv
+  memory_path: data/train.jsonl
+  use_tavily: false
+  tavily_api_key_env: TAVILY_API_KEY
+  temporal_filter: false
+  retrieval_snapshot: "2026-01-01"
+
+model:
+  hidden_dim: 256
+  num_graph_layers: 2
+  num_relations: 16
+  num_bases: 4
+  dropout: 0.2
+  q_dim: 4
+
+training:
+  epochs: 3
+  batch_size: 2
+  lr: 0.0001
+  weight_decay: 0.01
+  grad_clip: 1.0
+  patience: 5
+  num_workers: 0
+  device: auto
+  lambda_hyp: 0.2
+  lambda_cal: 0.05
+  lambda_l2: 0.0
+
+inference:
+  threshold: 0.5
+  evidence_top_k: 5

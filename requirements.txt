@@ -1,0 +1,12 @@
+torch>=2.0
+numpy>=1.23
+pandas>=1.5
+Pillow>=9.5
+PyYAML>=6.0
+scikit-learn>=1.2
+tqdm>=4.65
+requests>=2.31
+transformers>=4.40
+sentencepiece>=0.1.99
+# Optional for live web retrieval:
+# tavily-python>=0.3.0
