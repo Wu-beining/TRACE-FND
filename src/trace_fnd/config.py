@@ -47,6 +47,12 @@ class RetrievalConfig:
     kg_candidates: int = 20
     student_top_k: int = 5
     student: bool = False
+    stance_mode: str = "provided"
+    qwen_url: Optional[str] = None
+    qwen_model: str = "Qwen/Qwen2.5-72B-Instruct"
+    nli_path: Optional[str] = None
+    agent_cache: Optional[str] = None
+    blocked_domains: list[str] = field(default_factory=list)
     retrieval_snapshot: str = "2026-01-01"
 
 
@@ -58,6 +64,7 @@ class ModelConfig:
     num_bases: int = 4
     dropout: float = 0.2
     q_dim: int = 4
+    noise_std: float = 0.0
 
 
 @dataclass
@@ -71,8 +78,10 @@ class TrainingConfig:
     patience: int = 5
     num_workers: int = 0
     device: str = "auto"
-    lambda_hyp: float = 0.2
-    lambda_cal: float = 0.05
+    lambda_hyp: float = 0.50
+    lambda_cal: float = 0.10
+    lambda_stance: float = 0.30
+    lambda_distill: float = 0.20
     lambda_l2: float = 0.0
 
 

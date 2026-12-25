@@ -6,13 +6,10 @@ from typing import Any, Optional
 import torch
 
 from trace_fnd.config import Config, load_config
-from trace_fnd.modules.abstraction import NarrativeRhetoricalAtomizer
-from trace_fnd.modules.debate import EvidenceContractDebater
+from trace_fnd.data.collate import TraceCollator
 from trace_fnd.modules.encoders import EncoderBundle
 from trace_fnd.modules.evidence_planner import EvidencePlanner
-from trace_fnd.modules.graph_builder import TemporalRhetoricalEvidenceGraphBuilder
-from trace_fnd.modules.hypothesis import CompetingHypothesisGenerator
-from trace_fnd.modules.model import TraceFNDModel
+from trace_fnd.modules.model import load_model
 from trace_fnd.schema import Post, batch_graph_items, EvidenceCard
 from trace_fnd.utils.seed import auto_device
 from trace_fnd.utils.metrics import calibrated_probabilities
@@ -24,34 +21,17 @@ class TraceFNDPipeline:
             raise ValueError("Prediction requires a checkpoint")
         self.cfg = cfg
         self.device = auto_device(device)
-        self.encoders = EncoderBundle(cfg.encoders)
-        self.atomizer = NarrativeRhetoricalAtomizer()
-        self.hyp_gen = CompetingHypothesisGenerator()
-        self.planner = EvidencePlanner(cfg.retrieval)
-        self.debater = EvidenceContractDebater()
-        self.builder = TemporalRhetoricalEvidenceGraphBuilder(self.encoders)
-        self.model = TraceFNDModel(cfg.encoders, cfg.model).to(self.device)
-        self.model.eval()
-        self.load_checkpoint(checkpoint)
+        self.model, _ = load_model(cfg, checkpoint, self.device)
+        self.collator = TraceCollator(EncoderBundle(cfg.encoders), EvidencePlanner(cfg.retrieval), self.model)
 
     @classmethod
     def from_config(cls, config_path: str, checkpoint: Optional[str] = None, device: str = "auto") -> "TraceFNDPipeline":
         return cls(load_config(config_path), checkpoint=checkpoint, device=device)
 
-    def load_checkpoint(self, checkpoint: str) -> None:
-        state = torch.load(checkpoint, map_location=self.device)
-        if "model" in state:
-            state = state["model"]
-        self.model.load_state_dict(state, strict=True)
-
     @torch.no_grad()
     def predict(self, post: Post, threshold: Optional[float] = None) -> dict[str, Any]:
         threshold = self.cfg.inference.threshold if threshold is None else threshold
-        state = self.atomizer.extract(post)
-        hypotheses = self.hyp_gen.generate(post, state)
-        evidence = self.planner.retrieve(post, state, hypotheses)
-        debate = self.debater.debate(evidence, hypotheses)
-        graph = self.builder.build(post, state, hypotheses, evidence, debate)
+        graph, _, state, hypotheses, evidence = self.collator.prepare(post)
         batch = batch_graph_items([graph], ids=[post.post_id])
         batch = move_batch_to_device(batch, self.device)
         out = self.model(batch)
@@ -107,6 +87,8 @@ def move_batch_to_device(batch, device: torch.device):
         "quality_features",
         "debate_features",
         "labels",
+        "stance_inputs",
+        "stance_labels",
     ]:
         value = getattr(batch, name, None)
         if value is not None:

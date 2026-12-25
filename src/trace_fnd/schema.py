@@ -9,7 +9,7 @@ import torch
 class Post:
     post_id: str
     text: str
-    image_path: Optional[str] = None
+    image_path: str | list[str] | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     label: Optional[int] = None  # 1=fake, 0=real
 
@@ -128,6 +128,8 @@ class BatchGraph:
     debate_features: torch.Tensor
     labels: Optional[torch.Tensor] = None
     ids: list[str] = field(default_factory=list)
+    stance_inputs: Optional[torch.Tensor] = None
+    stance_labels: Optional[torch.Tensor] = None
 
 
 def batch_graph_items(items: list[GraphItem], labels: Optional[list[int]] = None, ids: Optional[list[str]] = None) -> BatchGraph:
