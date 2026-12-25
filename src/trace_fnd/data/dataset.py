@@ -27,10 +27,13 @@ class TraceFNDDataset(Dataset):
     def __getitem__(self, idx: int) -> Post:
         row = self.rows[idx]
         image_value = row.get(self.data_cfg.image_key)
-        image_path = None
-        if image_value:
-            p = Path(str(image_value))
-            image_path = str(p if p.is_absolute() else self.image_root / p)
+        def resolve_image(value):
+            return str(self.image_root / str(value))
+
+        if isinstance(image_value, list):
+            image_path = [resolve_image(v) for v in image_value if v]
+        else:
+            image_path = resolve_image(image_value) if image_value else None
         label = row.get(self.data_cfg.label_key)
         if label is not None:
             label = int(label)
