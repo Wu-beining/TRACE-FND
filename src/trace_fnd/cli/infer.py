@@ -13,7 +13,7 @@ def main() -> None:
     parser.add_argument("--config", default="configs/default.yaml")
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--text", required=False, default=None)
-    parser.add_argument("--image", default=None)
+    parser.add_argument("--image", action="append")
     parser.add_argument("--metadata", default="{}", help="JSON metadata string")
     parser.add_argument("--json", default=None, help="Path to a JSON object with id/text/image/metadata fields")
     args = parser.parse_args()

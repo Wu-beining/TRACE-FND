@@ -13,7 +13,7 @@ from trace_fnd.data.dataset import TraceFNDDataset, validate_splits
 from trace_fnd.data.collate import TraceCollator
 from trace_fnd.modules.encoders import EncoderBundle
 from trace_fnd.modules.evidence_planner import EvidencePlanner
-from trace_fnd.modules.model import TraceFNDModel
+from trace_fnd.modules.model import load_model
 from trace_fnd.pipeline import move_batch_to_device
 from trace_fnd.utils.metrics import classification_metrics, calibrated_probabilities, fit_calibration
 from trace_fnd.utils.seed import auto_device
@@ -38,16 +38,12 @@ def main() -> None:
         parser.error("Calibration can only be fitted on the validation split")
     validate_splits(cfg.data, (args.split,))
     device = auto_device(cfg.training.device)
-    model = TraceFNDModel(cfg.encoders, cfg.model).to(device)
-    state = torch.load(args.checkpoint, map_location=device)
-    model.load_state_dict(state.get("model", state), strict=True)
-    model.eval()
-    seed = state.get("seed")
+    model, seed = load_model(cfg, args.checkpoint, device)
     if seed is not None:
         cfg.seed = seed
     encoders = EncoderBundle(cfg.encoders)
     planner = EvidencePlanner(cfg.retrieval, args.split)
-    collator = TraceCollator(encoders, planner)
+    collator = TraceCollator(encoders, planner, model)
     path = {"train": cfg.data.train_path, "val": cfg.data.val_path, "test": cfg.data.test_path}[args.split]
     dataset = TraceFNDDataset(path, cfg.data, args.split)
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=0, collate_fn=collator)
