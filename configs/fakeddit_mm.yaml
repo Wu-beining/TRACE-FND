@@ -21,6 +21,9 @@ retrieval:
   retrieval_snapshot: local
   cache_dir: outputs/fakeddit_mm/retrieval
 
+model:
+  noise_std: 0.05
+
 training:
   epochs: 30
   batch_size: 32

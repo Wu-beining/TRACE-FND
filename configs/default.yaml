@@ -31,6 +31,12 @@ retrieval:
   use_tavily: false
   tavily_api_key_env: TAVILY_API_KEY
   temporal_filter: true
+  stance_mode: provided
+  qwen_url: null
+  qwen_model: Qwen/Qwen2.5-72B-Instruct
+  nli_path: null
+  agent_cache: null
+  blocked_domains: []
   retrieval_snapshot: "2026-01-01"
 
 model:
@@ -40,6 +46,7 @@ model:
   num_bases: 4
   dropout: 0.2
   q_dim: 4
+  noise_std: 0.0
 
 training:
   epochs: 3
@@ -50,8 +57,10 @@ training:
   patience: 5
   num_workers: 0
   device: auto
-  lambda_hyp: 0.2
-  lambda_cal: 0.05
+  lambda_hyp: 0.50
+  lambda_cal: 0.10
+  lambda_stance: 0.30
+  lambda_distill: 0.20
   lambda_l2: 0.0
 
 inference:
