@@ -33,7 +33,7 @@ class LocalEvidenceRetriever:
         scored.sort(key=lambda x: x[0], reverse=True)
         cards = (
             EvidenceCard(
-                evidence_id=str(row.get("id", f"local_{rank}")),
+                evidence_id=str(row.get("id", f"local_{_stable_suffix(row.get('source'), row.get('text'))}")),
                 source=str(row.get("source", "local")),
                 timestamp=str(row.get("timestamp", "")),
                 modality=str(row.get("modality", "text")),
@@ -44,7 +44,11 @@ class LocalEvidenceRetriever:
                 discriminative_weight=float(score),
                 url=str(row.get("url", "")),
                 linked_nodes=list(row.get("linked_nodes") or []),
-                metadata={"retriever": "local", "covered_slots": row.get("covered_slots") or []},
+                metadata={"retriever": "local", "covered_slots": row.get("covered_slots") or [],
+                          "leakage_risk": any(row.get(k) for k in ("leakage_risk", "label_revealing",
+                                               "copied_annotation", "benchmark_page", "exposes_split")),
+                          "trust_components": row.get("trust_components"),
+                          "stance_probs": row.get("stance_probs")},
             )
             for rank, (score, row) in enumerate(scored[:top_k])
         )
