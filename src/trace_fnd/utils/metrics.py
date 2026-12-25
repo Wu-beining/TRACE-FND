@@ -19,7 +19,13 @@ def expected_calibration_error(y_true: np.ndarray, y_prob: np.ndarray, n_bins: i
     return float(ece)
 
 
-def classification_metrics(y_true: list[int], y_prob: list[float], threshold: float = 0.5) -> dict[str, float]:
+def classification_metrics(
+    y_true: list[int],
+    y_prob: list[float],
+    threshold: float = 0.5,
+    *,
+    batch_sizes: list[int] | None = None,
+) -> dict[str, float]:
     y = np.asarray(y_true).astype(int)
     p = np.asarray(y_prob).astype(float)
     pred = (p >= threshold).astype(int)
@@ -28,6 +34,19 @@ def classification_metrics(y_true: list[int], y_prob: list[float], threshold: fl
         "macro_f1": float(f1_score(y, pred, average="macro", zero_division=0)),
         "ece": expected_calibration_error(y, p),
     }
+    if batch_sizes is not None:
+        if not batch_sizes or min(batch_sizes) < 1 or sum(batch_sizes) != len(y):
+            raise ValueError("Batch sizes must be positive and cover all predictions")
+        accuracies, macro_f1s = [], []
+        start = 0
+        for size in batch_sizes:
+            end = start + size
+            actual, predicted = y[start:end], pred[start:end]
+            accuracies.append(accuracy_score(actual, predicted))
+            macro_f1s.append(f1_score(actual, predicted, average="macro", zero_division=0))
+            start = end
+        out["batch_mean_accuracy"] = float(np.mean(accuracies))
+        out["batch_mean_macro_f1"] = float(np.mean(macro_f1s))
     try:
         out["auroc"] = float(roc_auc_score(y, p))
     except Exception:

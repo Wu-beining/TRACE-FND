@@ -72,6 +72,7 @@ class TrainingConfig:
 class InferenceConfig:
     threshold: float = 0.5
     evidence_top_k: int = 5
+    batch_size: Optional[int] = None
 
 
 @dataclass

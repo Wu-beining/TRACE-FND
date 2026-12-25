@@ -55,5 +55,6 @@ training:
   lambda_l2: 0.0
 
 inference:
+  batch_size: 32
   threshold: 0.5
   evidence_top_k: 5
