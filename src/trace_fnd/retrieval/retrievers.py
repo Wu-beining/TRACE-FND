@@ -3,16 +3,16 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Iterable, Protocol
 from uuid import NAMESPACE_URL, uuid5
 
 from trace_fnd.schema import EvidenceCard, HypothesisSet, NarrativeState, Post
 from trace_fnd.utils.io import read_jsonl
-from trace_fnd.utils.text import lexical_overlap, parse_date
+from trace_fnd.utils.text import lexical_overlap
 
 
 class Retriever(Protocol):
-    def retrieve(self, query: str, post: Post, state: NarrativeState, hypotheses: HypothesisSet, top_k: int) -> list[EvidenceCard]:
+    def retrieve(self, query: str, post: Post, state: NarrativeState, hypotheses: HypothesisSet, top_k: int | None) -> Iterable[EvidenceCard]:
         ...
 
 
@@ -23,7 +23,7 @@ class LocalEvidenceRetriever:
     def __post_init__(self) -> None:
         self.rows = read_jsonl(self.evidence_path)
 
-    def retrieve(self, query: str, post: Post, state: NarrativeState, hypotheses: HypothesisSet, top_k: int = 5) -> list[EvidenceCard]:
+    def retrieve(self, query: str, post: Post, state: NarrativeState, hypotheses: HypothesisSet, top_k: int | None = 5) -> Iterable[EvidenceCard]:
         scored: list[tuple[float, dict]] = []
         for row in self.rows:
             text = str(row.get("text", ""))
@@ -31,24 +31,24 @@ class LocalEvidenceRetriever:
             if score > 0:
                 scored.append((score, row))
         scored.sort(key=lambda x: x[0], reverse=True)
-        cards: list[EvidenceCard] = []
-        for rank, (score, row) in enumerate(scored[:top_k]):
-            cards.append(
-                EvidenceCard(
-                    evidence_id=str(row.get("id", f"local_{rank}")),
-                    source=str(row.get("source", "local")),
-                    timestamp=str(row.get("timestamp", "")),
-                    modality=str(row.get("modality", "text")),
-                    text=str(row.get("text", "")),
-                    stance=str(row.get("stance", "uncertain")),
-                    reliability=float(row.get("reliability", 0.6)),
-                    freshness=float(row.get("freshness", 0.5)),
-                    discriminative_weight=float(score),
-                    url=str(row.get("url", "")),
-                    metadata={"retriever": "local"},
-                )
+        cards = (
+            EvidenceCard(
+                evidence_id=str(row.get("id", f"local_{rank}")),
+                source=str(row.get("source", "local")),
+                timestamp=str(row.get("timestamp", "")),
+                modality=str(row.get("modality", "text")),
+                text=str(row.get("text", "")),
+                stance=str(row.get("stance", "uncertain")),
+                reliability=float(row.get("reliability", 0.6)),
+                freshness=float(row.get("freshness", 0.5)),
+                discriminative_weight=float(score),
+                url=str(row.get("url", "")),
+                linked_nodes=list(row.get("linked_nodes") or []),
+                metadata={"retriever": "local", "covered_slots": row.get("covered_slots") or []},
             )
-        return cards
+            for rank, (score, row) in enumerate(scored[:top_k])
+        )
+        return cards if top_k is None else list(cards)
 
 
 @dataclass
@@ -65,7 +65,7 @@ class KnowledgeGraphRetriever:
                     if len(parts) >= 3:
                         self.triples.append((parts[0], parts[1], parts[2]))
 
-    def retrieve(self, query: str, post: Post, state: NarrativeState, hypotheses: HypothesisSet, top_k: int = 5) -> list[EvidenceCard]:
+    def retrieve(self, query: str, post: Post, state: NarrativeState, hypotheses: HypothesisSet, top_k: int | None = 5) -> list[EvidenceCard]:
         scored: list[tuple[float, tuple[str, str, str]]] = []
         for triple in self.triples:
             text = " ".join(triple)
@@ -99,7 +99,7 @@ class MemoryRetriever:
     def __post_init__(self) -> None:
         self.rows = read_jsonl(self.memory_path)
 
-    def retrieve(self, query: str, post: Post, state: NarrativeState, hypotheses: HypothesisSet, top_k: int = 5) -> list[EvidenceCard]:
+    def retrieve(self, query: str, post: Post, state: NarrativeState, hypotheses: HypothesisSet, top_k: int | None = 5) -> Iterable[EvidenceCard]:
         scored = []
         for row in self.rows:
             if str(row.get("id", "")) == post.post_id:
@@ -109,25 +109,22 @@ class MemoryRetriever:
             if score > 0:
                 scored.append((score, row))
         scored.sort(key=lambda x: x[0], reverse=True)
-        cards = []
-        for rank, (score, row) in enumerate(scored[:top_k]):
-            label = row.get("label", None)
-            stance = "refute" if label == 1 else "support" if label == 0 else "uncertain"
-            cards.append(
-                EvidenceCard(
-                    evidence_id=f"memory_{row.get('id', rank)}",
-                    source="narrative_memory",
-                    timestamp=str(row.get("metadata", {}).get("timestamp", "")),
-                    modality="memory",
-                    text=f"Similar historical narrative: {row.get('text', '')}",
-                    stance=stance,
-                    reliability=0.55,
-                    freshness=0.4,
-                    discriminative_weight=float(score),
-                    metadata={"retriever": "memory", "original_id": row.get("id", "")},
-                )
+        cards = (
+            EvidenceCard(
+                evidence_id=f"memory_{row.get('id', rank)}",
+                source="narrative_memory",
+                timestamp=str((row.get("metadata") or {}).get("timestamp", "")),
+                modality="memory",
+                text=f"Similar historical narrative: {row.get('text', '')}",
+                stance="uncertain",
+                reliability=0.55,
+                freshness=0.4,
+                discriminative_weight=float(score),
+                metadata={"retriever": "memory", "original_id": row.get("id", "")},
             )
-        return cards
+            for rank, (score, row) in enumerate(scored[:top_k])
+        )
+        return cards if top_k is None else list(cards)
 
 
 @dataclass
@@ -144,11 +141,11 @@ class TavilyWebRetriever:
             except Exception:
                 self.client = None
 
-    def retrieve(self, query: str, post: Post, state: NarrativeState, hypotheses: HypothesisSet, top_k: int = 5) -> list[EvidenceCard]:
+    def retrieve(self, query: str, post: Post, state: NarrativeState, hypotheses: HypothesisSet, top_k: int | None = 5) -> list[EvidenceCard]:
         if self.client is None:
             return []
         try:
-            response = self.client.search(query=query, max_results=min(top_k, 10), include_answer=False)
+            response = self.client.search(query=query, max_results=min(top_k or 10, 10), include_answer=False)
             results = response.get("results", []) if isinstance(response, dict) else []
         except Exception:
             return []

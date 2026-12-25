@@ -11,7 +11,7 @@ from trace_fnd.schema import Post
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="configs/default.yaml")
-    parser.add_argument("--checkpoint", default=None)
+    parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--text", required=False, default=None)
     parser.add_argument("--image", default=None)
     parser.add_argument("--metadata", default="{}", help="JSON metadata string")

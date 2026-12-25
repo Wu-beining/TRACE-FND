@@ -1,0 +1,32 @@
+seed: 42
+run_name: multi_fake_detective_reference
+
+data:
+  train_path: data/multi_fake_detective/train.jsonl
+  val_path: data/multi_fake_detective/val.jsonl
+  test_path: data/multi_fake_detective/test.jsonl
+  image_root: data/multi_fake_detective/images
+
+retrieval:
+  max_rounds: 3
+  top_k: 7
+  student_top_k: 5
+  text_candidates: 6
+  visual_candidates: 4
+  kg_candidates: 20
+  evidence_store_path: data/multi_fake_detective/evidence_store.jsonl
+  kg_path: data/multi_fake_detective/kg_triples.tsv
+  memory_path: data/multi_fake_detective/train.jsonl
+  temporal_filter: true
+  retrieval_snapshot: local
+  cache_dir: outputs/multi_fake_detective/retrieval
+
+training:
+  epochs: 30
+  batch_size: 32
+  warmup_ratio: 0.1
+
+inference:
+  batch_size: 32
+  temperature: 1.21
+  threshold: 0.46

@@ -39,7 +39,14 @@ class RetrievalConfig:
     memory_path: str = "data/train.jsonl"
     use_tavily: bool = False
     tavily_api_key_env: str = "TAVILY_API_KEY"
-    temporal_filter: bool = False
+    temporal_filter: bool = True
+    cache_dir: Optional[str] = None
+    replay_only: bool = False
+    text_candidates: int = 6
+    visual_candidates: int = 4
+    kg_candidates: int = 20
+    student_top_k: int = 5
+    student: bool = False
     retrieval_snapshot: str = "2026-01-01"
 
 
@@ -55,6 +62,7 @@ class ModelConfig:
 
 @dataclass
 class TrainingConfig:
+    warmup_ratio: float = 0.0
     epochs: int = 3
     batch_size: int = 2
     lr: float = 1e-4
@@ -70,6 +78,7 @@ class TrainingConfig:
 
 @dataclass
 class InferenceConfig:
+    temperature: float = 1.0
     threshold: float = 0.5
     evidence_top_k: int = 5
     batch_size: Optional[int] = None

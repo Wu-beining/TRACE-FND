@@ -15,10 +15,13 @@ from trace_fnd.modules.hypothesis import CompetingHypothesisGenerator
 from trace_fnd.modules.model import TraceFNDModel
 from trace_fnd.schema import Post, batch_graph_items, EvidenceCard
 from trace_fnd.utils.seed import auto_device
+from trace_fnd.utils.metrics import calibrated_probabilities
 
 
 class TraceFNDPipeline:
     def __init__(self, cfg: Config, checkpoint: Optional[str] = None, device: str = "auto"):
+        if not checkpoint:
+            raise ValueError("Prediction requires a checkpoint")
         self.cfg = cfg
         self.device = auto_device(device)
         self.encoders = EncoderBundle(cfg.encoders)
@@ -29,8 +32,7 @@ class TraceFNDPipeline:
         self.builder = TemporalRhetoricalEvidenceGraphBuilder(self.encoders)
         self.model = TraceFNDModel(cfg.encoders, cfg.model).to(self.device)
         self.model.eval()
-        if checkpoint:
-            self.load_checkpoint(checkpoint)
+        self.load_checkpoint(checkpoint)
 
     @classmethod
     def from_config(cls, config_path: str, checkpoint: Optional[str] = None, device: str = "auto") -> "TraceFNDPipeline":
@@ -40,7 +42,7 @@ class TraceFNDPipeline:
         state = torch.load(checkpoint, map_location=self.device)
         if "model" in state:
             state = state["model"]
-        self.model.load_state_dict(state, strict=False)
+        self.model.load_state_dict(state, strict=True)
 
     @torch.no_grad()
     def predict(self, post: Post, threshold: Optional[float] = None) -> dict[str, Any]:
@@ -53,14 +55,18 @@ class TraceFNDPipeline:
         batch = batch_graph_items([graph], ids=[post.post_id])
         batch = move_batch_to_device(batch, self.device)
         out = self.model(batch)
-        prob = float(out["prob"].cpu().item())
-        label = "fake" if prob >= threshold else "real"
+        temperature = self.cfg.inference.temperature
+        prob = float(calibrated_probabilities(out["logits"].item(), temperature))
+        if not 0 <= threshold <= 1:
+            raise ValueError("Invalid threshold")
+        label = "fake" if prob > threshold else "real"
         explanation = self._explain(label, prob, state, hypotheses, evidence, out)
         return {
             "id": post.post_id,
             "label": label,
             "fake_probability": prob,
             "threshold": threshold,
+            "temperature": temperature,
             "uncertainty": float(out["uncertainty"].cpu().item()),
             "hypothesis_scores": {
                 "truth": float(out["hypothesis_scores"][0, 0].cpu().item()),

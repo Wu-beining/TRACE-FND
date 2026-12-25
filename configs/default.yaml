@@ -30,7 +30,7 @@ retrieval:
   memory_path: data/train.jsonl
   use_tavily: false
   tavily_api_key_env: TAVILY_API_KEY
-  temporal_filter: false
+  temporal_filter: true
   retrieval_snapshot: "2026-01-01"
 
 model:
@@ -56,5 +56,6 @@ training:
 
 inference:
   batch_size: 32
+  temperature: 1.0
   threshold: 0.5
   evidence_top_k: 5

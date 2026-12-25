@@ -41,3 +41,21 @@ class TraceFNDDataset(Dataset):
             metadata=dict(row.get(self.data_cfg.metadata_key, {}) or {}),
             label=label,
         )
+
+
+def validate_splits(cfg: DataConfig, required: tuple[str, ...]) -> None:
+    seen = set()
+    for split in ("train", "val", "test"):
+        path = Path(getattr(cfg, f"{split}_path"))
+        if not path.exists() and split not in required:
+            continue
+        rows = read_jsonl(path)
+        if not rows and split in required:
+            raise ValueError(f"Missing or empty {split} split: {path}")
+        for row in rows:
+            pid = str(row.get(cfg.id_key, "")).strip()
+            if row.get(cfg.id_key) is None or not pid or pid in seen:
+                raise ValueError(f"Missing or duplicate sample ID in {split}: {pid}")
+            seen.add(pid)
+            if split in required and row.get(cfg.label_key) not in (0, 1, "0", "1"):
+                raise ValueError(f"Missing or invalid label in {split}: {pid}")

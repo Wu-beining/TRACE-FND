@@ -33,4 +33,6 @@ class TraceCollator:
             if post.label is not None:
                 labels.append(int(post.label))
             ids.append(post.post_id)
-        return batch_graph_items(items, labels=labels if len(labels) == len(posts) else None, ids=ids)
+        if labels and len(labels) != len(posts):
+            raise ValueError("Partially labeled batch")
+        return batch_graph_items(items, labels=labels or None, ids=ids)

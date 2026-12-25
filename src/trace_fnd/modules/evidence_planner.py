@@ -1,7 +1,12 @@
 from __future__ import annotations
 
-import math
-from dataclasses import dataclass
+import json
+from collections import Counter
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from hashlib import sha256
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from trace_fnd.config import RetrievalConfig
 from trace_fnd.retrieval.retrievers import (
@@ -25,30 +30,97 @@ STANCE_SCORE = {
 @dataclass
 class EvidencePlanner:
     cfg: RetrievalConfig
+    split: str = "infer"
 
     def __post_init__(self) -> None:
-        self.retrievers = [
+        if self.cfg.replay_only and not self.cfg.cache_dir:
+            raise ValueError("Replay requires cache_dir")
+        self.stats = Counter()
+        self.retrievers = [] if self.cfg.replay_only else [
             LocalEvidenceRetriever(self.cfg.evidence_store_path),
             KnowledgeGraphRetriever(self.cfg.kg_path),
             MemoryRetriever(self.cfg.memory_path),
         ]
-        if self.cfg.use_tavily:
+        if self.cfg.use_tavily and not self.cfg.replay_only:
             self.retrievers.append(TavilyWebRetriever(self.cfg.tavily_api_key_env))
 
     def retrieve(self, post: Post, state: NarrativeState, hypotheses: HypothesisSet) -> list[EvidenceCard]:
-        evidence: list[EvidenceCard] = []
         queries = self._build_queries(post, state, hypotheses)
-        for round_id in range(max(1, self.cfg.max_rounds)):
-            q = queries[round_id % len(queries)]
-            for retriever in self.retrievers:
-                cards = retriever.retrieve(q, post, state, hypotheses, top_k=self.cfg.top_k)
-                for card in cards:
-                    card.discriminative_weight = self._score_card(card, q, post, state, hypotheses)
-                    if self._temporal_allowed(card, post):
-                        evidence.append(card)
-        evidence = self._deduplicate(evidence)
+        rounds = [queries[i % len(queries)] for i in range(max(1, self.cfg.max_rounds))]
+        path = None
+        if self.cfg.cache_dir:
+            settings = asdict(self.cfg)
+            for key in ("cache_dir", "replay_only", "student", "student_top_k", "top_k"):
+                settings.pop(key)
+            identity = [post.post_id, post.metadata.get("timestamp"), rounds, asdict(state),
+                        asdict(hypotheses), settings]
+            digest = sha256(json.dumps(identity, sort_keys=True, default=str).encode()).hexdigest()
+            path = Path(self.cfg.cache_dir) / self.split / f"{digest}.json"
+        if path and (path.exists() or self.cfg.replay_only):
+            record = json.loads(path.read_text(encoding="utf-8"))
+            evidence = [EvidenceCard(**row) for row in record["candidates"]]
+            self.stats.update(record["counts"])
+        else:
+            evidence, events, counts = self._candidates(post, state, hypotheses, rounds)
+            self.stats.update(counts)
+            if path:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                record = {"sample_id": post.post_id, "snapshot": self.cfg.retrieval_snapshot,
+                          "retrieval_time": datetime.now(timezone.utc).isoformat(),
+                          "queries": rounds, "events": events, "counts": counts,
+                          "candidates": [asdict(card) for card in evidence]}
+                with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as f:
+                    json.dump(record, f, ensure_ascii=False)
+                Path(f.name).replace(path)
         evidence.sort(key=lambda c: c.discriminative_weight, reverse=True)
-        return evidence[: self.cfg.top_k]
+        limit = self.cfg.student_top_k if self.cfg.student else self.cfg.top_k
+        return self._deduplicate(evidence)[:limit]
+
+    def _candidates(self, post, state, hypotheses, rounds):
+        evidence, events, counts = [], [], Counter()
+        post_time = parse_date(post.metadata.get("timestamp"))
+        limits = {"text": self.cfg.text_candidates, "visual": self.cfg.visual_candidates,
+                  "kg": self.cfg.kg_candidates}
+        for index, query in enumerate(rounds):
+            pool = {key: [] for key in limits}
+            for retriever in self.retrievers:
+                k = self.cfg.kg_candidates if isinstance(retriever, KnowledgeGraphRetriever) else None
+                cards = retriever.retrieve(query, post, state, hypotheses, top_k=k)
+                accepted = Counter()
+                for rank, card in enumerate(cards, 1):
+                    kind = "visual" if card.modality in {"image", "visual"} else "kg" if card.modality == "kg" else "text"
+                    if accepted[kind] >= limits[kind]:
+                        if not isinstance(retriever, LocalEvidenceRetriever):
+                            break
+                        continue
+                    stamp = parse_date(card.timestamp)
+                    status = "unresolved" if stamp is None or post_time is None else "future" if stamp > post_time else "valid"
+                    exclude = self.cfg.temporal_filter and status == "future"
+                    counts["candidates"] += 1
+                    counts[status] += 1
+                    counts[f"source:{card.source}"] += 1
+                    if self.cfg.cache_dir:
+                        events.append({"round": index + 1, "rank": rank, "source": card.source,
+                                       "id": card.evidence_id, "url": card.url, "publication_time": card.timestamp,
+                                       "content_hash": sha256(card.text.encode()).hexdigest(),
+                                       "temporal_status": status, "exclusion_reason": "future" if exclude else None})
+                    if exclude:
+                        counts["excluded_future"] += 1
+                        continue
+                    weight = 0.25 if self.cfg.temporal_filter and status == "unresolved" else 1.0
+                    card.metadata.update(temporal_status=status, temporal_weight=weight)
+                    card.discriminative_weight = weight * self._score_card(card, query, post, state, hypotheses)
+                    pool[kind].append(card)
+                    accepted[kind] += 1
+            for kind, cards in pool.items():
+                cards.sort(key=lambda c: c.discriminative_weight, reverse=True)
+                evidence.extend(cards[:limits[kind]])
+        return evidence, events, counts
+
+    def summary(self):
+        total = max(1, self.stats["candidates"])
+        return {**self.stats, "future_exclusion_rate": self.stats["excluded_future"] / total,
+                "unresolved_rate": self.stats["unresolved"] / total}
 
     def _build_queries(self, post: Post, state: NarrativeState, hypotheses: HypothesisSet) -> list[str]:
         frame = state.frame
@@ -70,15 +142,6 @@ class EvidencePlanner:
         stance = STANCE_SCORE.get(card.stance, 0.3)
         return float(hyp_gain + 0.8 * rel + 0.4 * card.reliability + 0.2 * card.freshness + 0.4 * stance)
 
-    def _temporal_allowed(self, card: EvidenceCard, post: Post) -> bool:
-        if not self.cfg.temporal_filter:
-            return True
-        post_time = parse_date((post.metadata or {}).get("timestamp"))
-        ev_time = parse_date(card.timestamp)
-        if post_time is None or ev_time is None:
-            return True
-        return ev_time <= post_time
-
     def _deduplicate(self, evidence: list[EvidenceCard]) -> list[EvidenceCard]:
         seen = set()
         out = []
@@ -91,26 +154,31 @@ class EvidencePlanner:
         return out
 
 
-def evidence_quality_features(evidence: list[EvidenceCard], state: NarrativeState) -> list[float]:
+def evidence_quality_features(evidence: list[EvidenceCard], state: NarrativeState, post: Post | None = None) -> list[float]:
     if not evidence:
         return [0.0, 0.0, 0.0, 0.0]
-    claim_slots = {"subject", "object", "event", "time", "location"} | set(state.omission_slots)
+    slots = {"subject", "object", "event", "time", "location"}
+    required = slots | set(state.omission_slots)
     covered = set()
-    all_text = " ".join(c.text.lower() for c in evidence)
-    for slot in claim_slots:
-        if slot.lower() in all_text or slot in ("time", "location"):
-            # For time/location use raw values if known.
-            pass
-    if state.frame.time != "unknown" and state.frame.time.lower() in all_text:
-        covered.add("time")
-    if state.frame.location != "unknown" and state.frame.location.lower() in all_text:
-        covered.add("location")
-    for slot in state.omission_slots:
-        if slot.replace("_", " ") in all_text or slot in all_text:
-            covered.add(slot)
-    coverage = len(covered) / max(1, len(claim_slots))
-    stances = [c.stance for c in evidence]
-    conflict = float(("support" in stances) and ("refute" in stances or "weaken" in stances))
+    for card in evidence:
+        text = card.text.casefold()
+        covered.update(required.intersection(card.metadata.get("covered_slots", [])))
+        for slot in slots:
+            value = getattr(state.frame, slot).strip().casefold()
+            if value and value != "unknown" and value in text:
+                covered.add(slot)
+        for slot in state.omission_slots:
+            if slot.replace("_", " ") in text or slot in text:
+                covered.add(slot)
+    support = [card for card in evidence if card.stance == "support"]
+    refute = [card for card in evidence if card.stance == "refute"]
+    conflict = any(
+        set(a.linked_nodes).intersection(b.linked_nodes) if a.linked_nodes and b.linked_nodes
+        else lexical_overlap(a.text, b.text) >= 0.5
+        for a in support for b in refute
+    )
+    post_time = parse_date(post.metadata.get("timestamp")) if post else None
+    times = [t for card in evidence if (t := parse_date(card.timestamp)) is not None]
+    temporal = sum(t <= post_time for t in times) / max(1, len(times)) if post_time else 0.0
     reliability = sum(c.reliability for c in evidence) / len(evidence)
-    temporal = sum(c.freshness for c in evidence) / len(evidence)
-    return [float(coverage), conflict, float(reliability), float(temporal)]
+    return [len(covered) / len(required), float(conflict), float(reliability), temporal]

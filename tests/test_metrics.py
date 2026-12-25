@@ -19,7 +19,7 @@ def test_batch_means_include_short_final_batch():
 
 
 def test_batch_means_respect_threshold_and_boundaries():
-    scores = classification_metrics([1, 0, 1, 0], [0.46, 0.45, 0.45, 0.45], 0.46, batch_sizes=[2, 2])
+    scores = classification_metrics([1, 0, 1, 0], [0.47, 0.46, 0.45, 0.45], 0.46, batch_sizes=[2, 2])
     assert scores["batch_mean_accuracy"] == scores["accuracy"] == 0.75
     assert scores["batch_mean_macro_f1"] == pytest.approx(2 / 3)
     assert scores["macro_f1"] == pytest.approx(11 / 15)

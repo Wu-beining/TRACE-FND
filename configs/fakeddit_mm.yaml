@@ -1,0 +1,32 @@
+seed: 42
+run_name: fakeddit_mm_reference
+
+data:
+  train_path: data/fakeddit_mm/train.jsonl
+  val_path: data/fakeddit_mm/val.jsonl
+  test_path: data/fakeddit_mm/test.jsonl
+  image_root: data/fakeddit_mm/images
+
+retrieval:
+  max_rounds: 3
+  top_k: 7
+  student_top_k: 5
+  text_candidates: 6
+  visual_candidates: 4
+  kg_candidates: 20
+  evidence_store_path: data/fakeddit_mm/evidence_store.jsonl
+  kg_path: data/fakeddit_mm/kg_triples.tsv
+  memory_path: data/fakeddit_mm/train.jsonl
+  temporal_filter: true
+  retrieval_snapshot: local
+  cache_dir: outputs/fakeddit_mm/retrieval
+
+training:
+  epochs: 30
+  batch_size: 32
+  warmup_ratio: 0.1
+
+inference:
+  batch_size: 32
+  temperature: 1.12
+  threshold: 0.5

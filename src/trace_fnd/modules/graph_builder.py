@@ -161,7 +161,7 @@ class TemporalRhetoricalEvidenceGraphBuilder:
         base_features = torch.cat([h_text, h_img, h_claim, h_frame], dim=-1).float()
         hypothesis_features = self.encoders.encode_text(hypotheses.as_list()).float()
         debate_features = self.encoders.encode_text(debate.linearize()).float()
-        quality_features = torch.tensor(evidence_quality_features(evidence, state), dtype=torch.float32)
+        quality_features = torch.tensor(evidence_quality_features(evidence, state, post), dtype=torch.float32)
         return GraphItem(
             node_features=x,
             edge_index=edge_index,

@@ -26,7 +26,7 @@ def main() -> None:
     enc = EncoderBundle(cfg.encoders)
     atom = NarrativeRhetoricalAtomizer()
     hypg = CompetingHypothesisGenerator()
-    planner = EvidencePlanner(cfg.retrieval)
+    planner = EvidencePlanner(cfg.retrieval, args.split)
     debater = EvidenceContractDebater()
     builder = TemporalRhetoricalEvidenceGraphBuilder(enc)
     rows = []
