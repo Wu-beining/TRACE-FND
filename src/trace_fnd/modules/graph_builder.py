@@ -61,15 +61,17 @@ class TemporalRhetoricalEvidenceGraphBuilder:
         hypotheses: HypothesisSet,
         evidence: list[EvidenceCard],
         debate: DebateTrace,
+        pooled_image: torch.Tensor | None = None,
     ) -> GraphItem:
         node_features: list[torch.Tensor] = []
         node_types: list[int] = []
         node_names: list[str] = []
         edges: list[tuple[int, int, int]] = []
 
-        def add_node(name: str, node_type: str, text: str | None = None, image: str | None = None) -> int:
-            if image is not None:
-                feat = self.encoders.encode_image(image)
+        def add_node(name: str, node_type: str, text: str | None = None) -> int:
+            if node_type == "image_region":
+                feat = (self.encoders.image.project(pooled_image) if pooled_image is not None
+                        else self.encoders.encode_image(post.image_path))
             else:
                 feat = self.encoders.encode_text(text or name)
             idx = len(node_features)
@@ -98,7 +100,7 @@ class TemporalRhetoricalEvidenceGraphBuilder:
                 edges.append((cid, sid, RELATIONS["claim_event"]))
                 edges.append((sid, cid, RELATIONS["claim_event"]))
 
-        image_id = add_node("image_global", "image_region", image=post.image_path)
+        image_id = add_node("image_global", "image_region")
         for cid in claim_ids:
             edges.append((cid, image_id, RELATIONS["claim_image"]))
             edges.append((image_id, cid, RELATIONS["claim_image"]))
@@ -155,7 +157,7 @@ class TemporalRhetoricalEvidenceGraphBuilder:
             rel_ids = torch.zeros((0,), dtype=torch.long)
 
         h_text = self.encoders.encode_text(post.text)
-        h_img = self.encoders.encode_image(post.image_path)
+        h_img = node_features[image_id]
         h_claim = self.encoders.encode_text(state.claim_text())
         h_frame = self.encoders.encode_text(state.frame.linearize())
         base_features = torch.cat([h_text, h_img, h_claim, h_frame], dim=-1).float()

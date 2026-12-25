@@ -16,15 +16,8 @@ from trace_fnd.retrieval.retrievers import (
     TavilyWebRetriever,
 )
 from trace_fnd.schema import EvidenceCard, HypothesisSet, NarrativeState, Post
+from trace_fnd.modules.ranking import leakage, rank
 from trace_fnd.utils.text import lexical_overlap, parse_date
-
-STANCE_SCORE = {
-    "support": 0.8,
-    "refute": 1.0,
-    "weaken": 0.7,
-    "missing": 0.9,
-    "uncertain": 0.3,
-}
 
 
 @dataclass
@@ -32,9 +25,18 @@ class EvidencePlanner:
     cfg: RetrievalConfig
     split: str = "infer"
 
+    def bind(self, encoders, model, agents):
+        self.encoders = encoders
+        self.head = model.stance_head if self.cfg.stance_mode == "learned" else None
+        self.agents = agents
+
     def __post_init__(self) -> None:
         if self.cfg.replay_only and not self.cfg.cache_dir:
             raise ValueError("Replay requires cache_dir")
+        if self.cfg.stance_mode not in {"provided", "learned"}:
+            raise ValueError("Expected provided or learned stance mode")
+        if self.cfg.max_rounds < 1 or self.cfg.top_k < 1 or (self.cfg.student and not 0 < self.cfg.student_top_k <= self.cfg.top_k):
+            raise ValueError("Invalid round or student evidence budget")
         self.stats = Counter()
         self.retrievers = [] if self.cfg.replay_only else [
             LocalEvidenceRetriever(self.cfg.evidence_store_path),
@@ -44,7 +46,7 @@ class EvidencePlanner:
         if self.cfg.use_tavily and not self.cfg.replay_only:
             self.retrievers.append(TavilyWebRetriever(self.cfg.tavily_api_key_env))
 
-    def retrieve(self, post: Post, state: NarrativeState, hypotheses: HypothesisSet) -> list[EvidenceCard]:
+    def retrieve(self, post: Post, state: NarrativeState, hypotheses: HypothesisSet, image=None, supervise=False) -> list[EvidenceCard]:
         queries = self._build_queries(post, state, hypotheses)
         rounds = [queries[i % len(queries)] for i in range(max(1, self.cfg.max_rounds))]
         path = None
@@ -52,7 +54,9 @@ class EvidencePlanner:
             settings = asdict(self.cfg)
             for key in ("cache_dir", "replay_only", "student", "student_top_k", "top_k"):
                 settings.pop(key)
-            identity = [post.post_id, post.metadata.get("timestamp"), rounds, asdict(state),
+            for key in ("qwen_url", "qwen_model", "nli_path", "agent_cache", "stance_mode"):
+                settings.pop(key)
+            identity = ["raw-v2", post.post_id, post.metadata.get("timestamp"), rounds, asdict(state),
                         asdict(hypotheses), settings]
             digest = sha256(json.dumps(identity, sort_keys=True, default=str).encode()).hexdigest()
             path = Path(self.cfg.cache_dir) / self.split / f"{digest}.json"
@@ -72,15 +76,17 @@ class EvidencePlanner:
                 with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as f:
                     json.dump(record, f, ensure_ascii=False)
                 Path(f.name).replace(path)
-        evidence.sort(key=lambda c: c.discriminative_weight, reverse=True)
-        limit = self.cfg.student_top_k if self.cfg.student else self.cfg.top_k
-        return self._deduplicate(evidence)[:limit]
+        safe = [c for c in evidence if not leakage(c, self.cfg.blocked_domains)]
+        ranked, self.pairs = rank(safe, post, state, hypotheses, self.encoders, self.head, self.agents,
+                                  supervise, self.cfg.top_k, image)
+        return ranked
 
     def _candidates(self, post, state, hypotheses, rounds):
         evidence, events, counts = [], [], Counter()
         post_time = parse_date(post.metadata.get("timestamp"))
         limits = {"text": self.cfg.text_candidates, "visual": self.cfg.visual_candidates,
                   "kg": self.cfg.kg_candidates}
+        seen = set()
         for index, query in enumerate(rounds):
             pool = {key: [] for key in limits}
             for retriever in self.retrievers:
@@ -95,7 +101,15 @@ class EvidencePlanner:
                         continue
                     stamp = parse_date(card.timestamp)
                     status = "unresolved" if stamp is None or post_time is None else "future" if stamp > post_time else "valid"
-                    exclude = self.cfg.temporal_filter and status == "future"
+                    key = " ".join(card.text.casefold().split())
+                    if leakage(card, self.cfg.blocked_domains):
+                        exclude = "leakage"
+                    elif self.cfg.temporal_filter and status == "future":
+                        exclude = "future"
+                    elif key in seen:
+                        exclude = "duplicate"
+                    else:
+                        exclude = None
                     counts["candidates"] += 1
                     counts[status] += 1
                     counts[f"source:{card.source}"] += 1
@@ -103,13 +117,14 @@ class EvidencePlanner:
                         events.append({"round": index + 1, "rank": rank, "source": card.source,
                                        "id": card.evidence_id, "url": card.url, "publication_time": card.timestamp,
                                        "content_hash": sha256(card.text.encode()).hexdigest(),
-                                       "temporal_status": status, "exclusion_reason": "future" if exclude else None})
+                                       "temporal_status": status, "exclusion_reason": exclude})
                     if exclude:
-                        counts["excluded_future"] += 1
+                        counts[f"excluded_{exclude}"] += 1
                         continue
                     weight = 0.25 if self.cfg.temporal_filter and status == "unresolved" else 1.0
-                    card.metadata.update(temporal_status=status, temporal_weight=weight)
-                    card.discriminative_weight = weight * self._score_card(card, query, post, state, hypotheses)
+                    seen.add(key)
+                    target = ("claim", "deception", "omission")[index % 3]
+                    card.metadata.update(temporal_status=status, temporal_weight=weight, target=target, round=index)
                     pool[kind].append(card)
                     accepted[kind] += 1
             for kind, cards in pool.items():
@@ -123,35 +138,7 @@ class EvidencePlanner:
                 "unresolved_rate": self.stats["unresolved"] / total}
 
     def _build_queries(self, post: Post, state: NarrativeState, hypotheses: HypothesisSet) -> list[str]:
-        frame = state.frame
-        base = state.claim_text()
-        queries = [
-            base,
-            f"{frame.subject} {frame.event} {frame.time} {frame.location}",
-            hypotheses.truth[:240],
-            hypotheses.deception[:240],
-            hypotheses.omission[:240],
-        ]
-        if state.ocr_text:
-            queries.append(state.ocr_text)
-        return [q for q in queries if q.strip()] or [post.text]
-
-    def _score_card(self, card: EvidenceCard, query: str, post: Post, state: NarrativeState, hypotheses: HypothesisSet) -> float:
-        rel = lexical_overlap(query, card.text) + lexical_overlap(state.claim_text(), card.text)
-        hyp_gain = max(lexical_overlap(h, card.text) for h in hypotheses.as_list())
-        stance = STANCE_SCORE.get(card.stance, 0.3)
-        return float(hyp_gain + 0.8 * rel + 0.4 * card.reliability + 0.2 * card.freshness + 0.4 * stance)
-
-    def _deduplicate(self, evidence: list[EvidenceCard]) -> list[EvidenceCard]:
-        seen = set()
-        out = []
-        for card in evidence:
-            key = (card.url or card.source, card.text[:120])
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append(card)
-        return out
+        return [state.claim_text() or post.text, hypotheses.deception, hypotheses.omission]
 
 
 def evidence_quality_features(evidence: list[EvidenceCard], state: NarrativeState, post: Post | None = None) -> list[float]:

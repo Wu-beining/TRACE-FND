@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
-from typing import Optional
-
 import torch
 import torch.nn.functional as F
 from PIL import Image
@@ -60,17 +57,44 @@ class CLIPImageEncoder:
         self.output_dim = output_dim
 
     @torch.no_grad()
-    def encode(self, image_path: Optional[str]) -> torch.Tensor:
-        if not image_path or not Path(image_path).exists():
-            return torch.zeros(self.output_dim, dtype=torch.float32)
-        image = Image.open(image_path).convert("RGB")
-        inputs = self.processor(images=image, return_tensors="pt")
+    def pooled(self, image_path):
+        paths = image_path if isinstance(image_path, list) else [image_path]
+        images = []
+        for path in paths:
+            if not path:
+                continue
+            try:
+                with Image.open(path) as image:
+                    images.append(image.convert("RGB"))
+            except (OSError, ValueError):
+                continue
+            if len(images) == 3:
+                break
+        if not images:
+            return None
+        inputs = self.processor(images=images, return_tensors="pt")
         device = next(self.model.parameters()).device
-        inputs = {k: v.to(device) for k, v in inputs.items()}
-        features = self.model.get_image_features(**inputs)
-        proj = self.proj.to(features.device)
-        features = F.normalize(features @ proj, dim=-1).cpu()[0]
-        return features
+        result = self.model.get_image_features(pixel_values=inputs["pixel_values"].to(device), return_dict=True)
+        features = result if torch.is_tensor(result) else result.pooler_output
+        return F.normalize(features, dim=-1).mean(dim=0).cpu()
+
+    @torch.no_grad()
+    def similarities(self, texts, image):
+        if image is None:
+            return [0.0] * len(texts)
+        inputs = self.processor(text=texts, padding=True, truncation=True, max_length=77, return_tensors="pt")
+        device = next(self.model.parameters()).device
+        result = self.model.get_text_features(**{k: v.to(device) for k, v in inputs.items()}, return_dict=True)
+        features = result if torch.is_tensor(result) else result.pooler_output
+        return F.cosine_similarity(features.cpu(), image.unsqueeze(0)).clamp(0, 1).tolist()
+
+    def encode(self, image_path):
+        return self.project(self.pooled(image_path))
+
+    def project(self, image):
+        if image is None:
+            return torch.zeros(self.output_dim, dtype=torch.float32)
+        return F.normalize(image @ self.proj, dim=-1)
 
 
 class EncoderBundle:
@@ -87,7 +111,7 @@ class EncoderBundle:
     def encode_text(self, texts: str | list[str]) -> torch.Tensor:
         return self.text.encode(texts)
 
-    def encode_image(self, image_path: Optional[str]) -> torch.Tensor:
+    def encode_image(self, image_path: str | list[str] | None) -> torch.Tensor:
         return self.image.encode(image_path)
 
 
